@@ -23,7 +23,6 @@ import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationTextMarkup
@@ -39,8 +38,7 @@ import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOut
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineNode
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
-import io.github.molnarandris.margin.data.PdfRepository
-import java.util.Calendar
+import io.github.molnarandris.margin.data.PdfFileWriter
 
 data class TextChar(val text: String, val bounds: RectF)
 
@@ -127,7 +125,7 @@ data class TextWord(
 
 class PdfEditor(
     private val application: Application,
-    private val pdfRepository: PdfRepository
+    private val pdfFileWriter: PdfFileWriter
 ) {
 
     // ---- Annotation Persistence ----
@@ -135,8 +133,7 @@ class PdfEditor(
     /** Must be called within renderMutex.withLock, with renderer/pfd already closed. */
     suspend fun writeInkStrokesToPdf(
         uri: Uri,
-        strokesByPage: Map<Int, List<InkStroke>>,
-        updatedPageDates: List<Calendar?>? = null
+        strokesByPage: Map<Int, List<InkStroke>>
     ) {
         val pdDoc = PDDocument.load(application.contentResolver.openInputStream(uri)!!)
         strokesByPage.forEach { (pageIndex, strokes) ->
@@ -144,31 +141,7 @@ class PdfEditor(
                 addInkAnnotationToDoc(pdDoc, pageIndex, group)
             }
         }
-        if (updatedPageDates != null) {
-            PdfRepository.writePageDatesToXmp(pdDoc, updatedPageDates)
-        }
-        pdfRepository.save(pdDoc, uri)
-        pdDoc.close()
-    }
-
-    /** Must be called within renderMutex.withLock, with renderer/pfd already closed. */
-    suspend fun insertScratchpadPage(
-        uri: Uri,
-        insertBeforeIndex: Int,
-        deleteFirstPage: Boolean,
-        updatedPageDates: List<Calendar?>?
-    ) {
-        val pdDoc = PDDocument.load(application.contentResolver.openInputStream(uri)!!)
-        if (deleteFirstPage) pdDoc.removePage(0)
-        val effectiveIndex = if (deleteFirstPage) (insertBeforeIndex - 1).coerceAtLeast(0)
-                             else insertBeforeIndex
-        val mediaBox = pdDoc.getPage(effectiveIndex.coerceIn(0, pdDoc.numberOfPages - 1)).mediaBox
-        val newPage = PDPage(mediaBox)
-        newPage.cosObject.setBoolean(COSName.getPDFName("MarginApp"), true)
-        if (effectiveIndex >= pdDoc.numberOfPages) pdDoc.addPage(newPage)
-        else pdDoc.pages.insertBefore(newPage, pdDoc.getPage(effectiveIndex))
-        if (updatedPageDates != null) PdfRepository.writePageDatesToXmp(pdDoc, updatedPageDates)
-        pdfRepository.save(pdDoc, uri)
+        pdfFileWriter.save(pdDoc, uri)
         pdDoc.close()
     }
 
@@ -239,7 +212,7 @@ class PdfEditor(
             survivors.forEach { s -> addInkAnnotationToDoc(pdDoc, pageIndex, listOf(s)) }
         }
         for (s in strokesToAdd) addInkAnnotationToDoc(pdDoc, pageIndex, listOf(s))
-        pdfRepository.save(pdDoc, uri)
+        pdfFileWriter.save(pdDoc, uri)
         pdDoc.close()
     }
 
@@ -284,7 +257,7 @@ class PdfEditor(
         }
         pdPage.annotations.add(ann)
 
-        pdfRepository.save(pdDoc, uri)
+        pdfFileWriter.save(pdDoc, uri)
         val newHighlights = extractHighlights(pdDoc, pageIndex, pageH)
         pdDoc.close()
         return newHighlights
@@ -297,7 +270,7 @@ class PdfEditor(
         if (annotationIndex in annotations.indices) {
             annotations.removeAt(annotationIndex)
         }
-        pdfRepository.save(pdDoc, uri)
+        pdfFileWriter.save(pdDoc, uri)
         pdDoc.close()
     }
 
@@ -309,7 +282,7 @@ class PdfEditor(
             if (note.isBlank()) ann.getCOSObject().removeItem(COSName.CONTENTS)
             else ann.contents = note
         }
-        pdfRepository.save(pdDoc, uri)
+        pdfFileWriter.save(pdDoc, uri)
         pdDoc.close()
     }
 
@@ -335,9 +308,8 @@ class PdfEditor(
         posLabel: String,
         sourcePageDisplayNumber: Int,
     ): Int = withContext(Dispatchers.IO) {
-        PdfRepository.fileWriteLockFor(uri).withLock {
-            val doc = PDDocument.load(application.contentResolver.openInputStream(uri)!!)
-            val sourcePdPage = doc.getPage(sourcePageIndex)
+        val doc = PDDocument.load(application.contentResolver.openInputStream(uri)!!)
+        val sourcePdPage = doc.getPage(sourcePageIndex)
             val mediaBox = sourcePdPage.mediaBox
             val pageW = mediaBox.width; val pageH = mediaBox.height
 
@@ -452,14 +424,10 @@ class PdfEditor(
                 writeOutlineToDoc(doc, existingOutline + OutlineItem("Notes", notePageIndex, level = 0))
             }
 
-            val rounded = PdfRepository.roundToHalfHour(java.util.Calendar.getInstance())
-            doc.documentInformation.setModificationDate(rounded)
-            PdfRepository.writeDatesToXmp(doc, null, rounded)
-            application.contentResolver.openOutputStream(uri, "wt")!!.use { doc.save(it) }
+            pdfFileWriter.save(doc, uri)
             doc.close()
 
             notePageIndex
-        }
     }
 
     // ---- Document Structure ----
@@ -475,7 +443,7 @@ class PdfEditor(
         } else {
             pdDoc.pages.insertBefore(newPage, pdDoc.getPage(insertBeforeIndex))
         }
-        pdfRepository.save(pdDoc, uri)
+        pdfFileWriter.save(pdDoc, uri)
         pdDoc.close()
     }
 
@@ -483,7 +451,7 @@ class PdfEditor(
     suspend fun deletePageFromDoc(uri: Uri, pageIndex: Int) {
         val pdDoc = PDDocument.load(application.contentResolver.openInputStream(uri)!!)
         pdDoc.removePage(pageIndex)
-        pdfRepository.save(pdDoc, uri)
+        pdfFileWriter.save(pdDoc, uri)
         pdDoc.close()
     }
 
@@ -492,7 +460,7 @@ class PdfEditor(
     suspend fun deletePagesFromDoc(uri: Uri, pageIndices: List<Int>) {
         val pdDoc = PDDocument.load(application.contentResolver.openInputStream(uri)!!)
         pageIndices.sortedDescending().forEach { pdDoc.removePage(it) }
-        pdfRepository.save(pdDoc, uri)
+        pdfFileWriter.save(pdDoc, uri)
         pdDoc.close()
     }
 
@@ -503,10 +471,10 @@ class PdfEditor(
         info.title  = newTitle
         info.author = newAuthors.joinToString("; ").ifBlank { null }
         pdDoc.documentInformation = info
-        PdfRepository.writeProjectsToXmp(pdDoc, newProjects)
-        PdfRepository.writePeopleToXmp(pdDoc, newPeople)
-        PdfRepository.writeArxivToXmp(pdDoc, newArxivId)
-        pdfRepository.save(pdDoc, uri)
+        PdfFileWriter.writeProjectsToXmp(pdDoc, newProjects)
+        PdfFileWriter.writePeopleToXmp(pdDoc, newPeople)
+        PdfFileWriter.writeArxivToXmp(pdDoc, newArxivId)
+        pdfFileWriter.save(pdDoc, uri)
         pdDoc.close()
     }
 
@@ -623,7 +591,7 @@ class PdfEditor(
     suspend fun removeNoteLinkAnnotation(uri: Uri, sourcePageIndex: Int, notePageIndex: Int) {
         val pdDoc = PDDocument.load(application.contentResolver.openInputStream(uri)!!)
         removeNoteFwdLinks(pdDoc, sourcePageIndex, notePageIndex)
-        pdfRepository.save(pdDoc, uri)
+        pdfFileWriter.save(pdDoc, uri)
         pdDoc.close()
     }
 
@@ -632,7 +600,7 @@ class PdfEditor(
         val pdDoc = PDDocument.load(application.contentResolver.openInputStream(uri)!!)
         removeNoteFwdLinks(pdDoc, sourcePageIndex, notePageIndex)
         pdDoc.removePage(notePageIndex)
-        pdfRepository.save(pdDoc, uri)
+        pdfFileWriter.save(pdDoc, uri)
         pdDoc.close()
     }
 
@@ -715,7 +683,7 @@ class PdfEditor(
     suspend fun writeOutlineToPdf(uri: Uri, items: List<OutlineItem>) {
         val pdDoc = PDDocument.load(application.contentResolver.openInputStream(uri)!!)
         writeOutlineToDoc(pdDoc, items)
-        pdfRepository.save(pdDoc, uri)
+        pdfFileWriter.save(pdDoc, uri)
         pdDoc.close()
     }
 
@@ -924,7 +892,7 @@ class PdfEditor(
         }
         val insertAt = if (firstInkIndex >= 0) firstInkIndex else pageAnnotations.size
         annotations.forEachIndexed { i, annot -> addImageAnnotationToPage(pdDoc, pdPage, annot, insertAt + i) }
-        pdfRepository.save(pdDoc, uri)
+        pdfFileWriter.save(pdDoc, uri)
         pdDoc.close()
     }
 

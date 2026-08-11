@@ -1,6 +1,5 @@
 package io.github.molnarandris.margin.ui.pdfviewer
 
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Close
@@ -24,7 +22,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,16 +54,12 @@ fun PdfViewerTopBar(
     pdfAuthors: List<String>,
     pdfPeople: List<String>,
     pdfIsNote: Boolean,
-    previousDocParams: Pair<Uri, String>?,
     totalPages: Int,
     currentPage: Int,
     canUndo: Boolean,
     canRedo: Boolean,
     penThickness: StrokeThickness,
     penColor: StrokeColor,
-    isExternalPdf: Boolean,
-    onBack: () -> Unit,
-    onOpenPdf: (Uri, String) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onPrevMatch: () -> Unit,
     onNextMatch: () -> Unit,
@@ -101,7 +94,7 @@ fun PdfViewerTopBar(
                     Column(
                         verticalArrangement = Arrangement.spacedBy(0.dp),
                         modifier = Modifier.weight(1f, fill = false).pointerInput(Unit) {
-                            detectTapGestures(onLongPress = { if (!isExternalPdf) onEditMetadata() })
+                            detectTapGestures(onLongPress = { onEditMetadata() })
                         }
                     ) {
                         Text(
@@ -125,17 +118,7 @@ fun PdfViewerTopBar(
                             )
                         }
                     }
-                    if (previousDocParams != null) {
-                        IconButton(onClick = { onOpenPdf(previousDocParams.first, previousDocParams.second) }) {
-                            Icon(Icons.Default.SwapHoriz, contentDescription = "Switch to previous document")
-                        }
-                    }
                 }
-            }
-        },
-        navigationIcon = {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
         },
         actions = {
@@ -155,33 +138,31 @@ fun PdfViewerTopBar(
                     Icon(Icons.Default.Close, contentDescription = "Close search")
                 }
             } else {
-                if (!isExternalPdf) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(-8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onUndo, enabled = canUndo) {
-                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
-                        }
-                        IconButton(onClick = onRedo, enabled = canRedo) {
-                            Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
-                        }
+                Row(horizontalArrangement = Arrangement.spacedBy(-8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onUndo, enabled = canUndo) {
+                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
                     }
-                    Box(Modifier.width(1.dp).height(24.dp).background(MaterialTheme.colorScheme.outlineVariant))
-                    IconButton(onClick = onInsertPhoto) {
-                        Icon(Icons.Default.PhotoCamera, contentDescription = "Insert photo")
+                    IconButton(onClick = onRedo, enabled = canRedo) {
+                        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
                     }
-                    Box(Modifier.width(1.dp).height(24.dp).background(MaterialTheme.colorScheme.outlineVariant))
-                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        StrokeThickness.entries.forEach { t ->
-                            ThicknessButton(t, t == penThickness) { onPenThicknessChange(t) }
-                        }
-                    }
-                    Box(Modifier.width(1.dp).height(24.dp).background(MaterialTheme.colorScheme.outlineVariant))
-                    Row(horizontalArrangement = Arrangement.spacedBy(0.dp), verticalAlignment = Alignment.CenterVertically) {
-                        StrokeColor.entries.forEach { c ->
-                            ColorButton(c, c == penColor) { onPenColorChange(c) }
-                        }
-                    }
-                    Box(Modifier.width(1.dp).height(24.dp).background(MaterialTheme.colorScheme.outlineVariant))
                 }
+                Box(Modifier.width(1.dp).height(24.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                IconButton(onClick = onInsertPhoto) {
+                    Icon(Icons.Default.PhotoCamera, contentDescription = "Insert photo")
+                }
+                Box(Modifier.width(1.dp).height(24.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    StrokeThickness.entries.forEach { t ->
+                        ThicknessButton(t, t == penThickness) { onPenThicknessChange(t) }
+                    }
+                }
+                Box(Modifier.width(1.dp).height(24.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                Row(horizontalArrangement = Arrangement.spacedBy(0.dp), verticalAlignment = Alignment.CenterVertically) {
+                    StrokeColor.entries.forEach { c ->
+                        ColorButton(c, c == penColor) { onPenColorChange(c) }
+                    }
+                }
+                Box(Modifier.width(1.dp).height(24.dp).background(MaterialTheme.colorScheme.outlineVariant))
                 IconButton(onClick = onOpenSearch) {
                     Icon(Icons.Default.Search, contentDescription = "Search")
                 }

@@ -6,13 +6,13 @@ import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
-import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import androidx.compose.ui.geometry.Offset
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,16 +20,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import io.github.molnarandris.margin.data.PdfRepository
+import io.github.molnarandris.margin.data.PdfFileWriter
+import io.github.molnarandris.margin.data.PdfWritePermissionException
 import io.github.molnarandris.margin.data.PreferencesRepository
 import java.io.File
-import java.util.Calendar
 
 private fun PdfRenderer.Page.extractLinks(): List<PdfLink> {
     val links = mutableListOf<PdfLink>()
@@ -66,9 +65,6 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
     private val _inkClipboard = MutableStateFlow<List<InkStroke>?>(null)
     val inkClipboard: StateFlow<List<InkStroke>?> = _inkClipboard.asStateFlow()
 
-    private val _knownAuthors = MutableStateFlow<List<String>>(emptyList())
-    val knownAuthors: StateFlow<List<String>> = _knownAuthors.asStateFlow()
-
     private val _penColor = MutableStateFlow(StrokeColor.BLACK)
     val penColor: StateFlow<StrokeColor> = _penColor.asStateFlow()
 
@@ -76,8 +72,8 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
     val penThickness: StateFlow<StrokeThickness> = _penThickness.asStateFlow()
 
     private val prefsRepo = PreferencesRepository(application)
-    private val pdfRepository = PdfRepository(application)
-    private val pdfEditor = PdfEditor(application, pdfRepository)
+    private val pdfFileWriter = PdfFileWriter(application)
+    private val pdfEditor = PdfEditor(application, pdfFileWriter)
 
     init {
         viewModelScope.launch {
@@ -87,9 +83,6 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
             prefsRepo.getPenThickness()
                 ?.let { name -> StrokeThickness.entries.firstOrNull { it.name == name } }
                 ?.let { _penThickness.value = it }
-        }
-        viewModelScope.launch {
-            _knownAuthors.value = pdfRepository.getKnownAuthors()
         }
     }
 
@@ -110,7 +103,6 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
     private val _canRedo = MutableStateFlow(false)
     val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
     val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
-    val previousDocParams: StateFlow<Pair<Uri, String>?> = PdfRepository.previousDocParams
 
     private fun pushUndo(action: UndoableAction) {
         if (isUndoRedoInProgress) return
@@ -140,8 +132,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
         }
         pushUndo(UndoableAction.OutlineChanged(_outline.value, recomputed))
         _outline.value = recomputed
-        launchSave {
-            val uri = docUri ?: return@launchSave
+        launchSave { uri ->
             coordinator.withWrite(uri) {
                 pdfEditor.writeOutlineToPdf(uri, recomputed)
             }
@@ -237,10 +228,68 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val coordinator = PdfFileAccessCoordinator(application.contentResolver)
 
-    private fun launchSave(block: suspend CoroutineScope.() -> Unit): Job =
+    sealed class SaveAsOutcome {
+        data class Retry(val newUri: Uri) : SaveAsOutcome()
+        object AlreadyWritten : SaveAsOutcome()
+        object Cancelled : SaveAsOutcome()
+    }
+
+    data class SaveAsRequest(val suggestedName: String)
+
+    private val _saveAsRequest = MutableStateFlow<SaveAsRequest?>(null)
+    val saveAsRequest: StateFlow<SaveAsRequest?> = _saveAsRequest.asStateFlow()
+
+    private val _saveFailedMessage = MutableStateFlow<String?>(null)
+    val saveFailedMessage: StateFlow<String?> = _saveFailedMessage.asStateFlow()
+    fun clearSaveFailedMessage() { _saveFailedMessage.value = null }
+
+    private var pendingSaveAsDeferred: CompletableDeferred<Uri?>? = null
+
+    // Handles a write failure caused by lack of write permission on the current docUri:
+    // the first failing job prompts the user to pick a new save location; any concurrent
+    // failures piggyback on that same prompt instead of showing it multiple times.
+    private suspend fun handleWritePermissionFailure(e: PdfWritePermissionException): SaveAsOutcome {
+        val inFlight = pendingSaveAsDeferred
+        if (inFlight != null) {
+            e.doc.close()
+            val newUri = inFlight.await()
+            return if (newUri != null) SaveAsOutcome.Retry(newUri) else SaveAsOutcome.Cancelled
+        }
+        val deferred = CompletableDeferred<Uri?>()
+        pendingSaveAsDeferred = deferred
+        _saveAsRequest.value = SaveAsRequest(suggestedName = loadedFileName.ifBlank { "document" })
+        val newUri = deferred.await()
+        return if (newUri != null) {
+            pdfFileWriter.save(e.doc, newUri)
+            e.doc.close()
+            docUri = newUri
+            loadedFileName = pdfFileWriter.resolveFileName(newUri).removeSuffix(".pdf")
+            coordinator.withWrite(newUri) {}
+            SaveAsOutcome.AlreadyWritten
+        } else {
+            e.doc.close()
+            SaveAsOutcome.Cancelled
+        }
+    }
+
+    /** Called by the UI once the user has picked (or cancelled) a Save-As destination. */
+    fun onSaveAsUriPicked(uri: Uri?) {
+        _saveAsRequest.value = null
+        val deferred = pendingSaveAsDeferred
+        pendingSaveAsDeferred = null
+        if (uri == null) _saveFailedMessage.value = "Couldn't save — pick a location to keep your changes"
+        deferred?.complete(uri)
+    }
+
+    private fun launchSave(block: suspend CoroutineScope.(uri: Uri) -> Unit): Job =
         coordinator.saveScope.launch {
-            if (_isExternalPdf.value) return@launch
-            block()
+            val uri = docUri ?: return@launch
+            try {
+                block(uri)
+            } catch (e: PdfWritePermissionException) {
+                val outcome = handleWritePermissionFailure(e)
+                if (outcome is SaveAsOutcome.Retry) block(outcome.newUri)
+            }
         }
 
     // Pending ink strokes awaiting a batched save (main-thread access only)
@@ -251,26 +300,10 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
     private var pendingDeleteJob: Job? = null
     private var deletedPageSnapshot: Triple<Int, PdfPage, List<InkStroke>>? = null
 
-    private val _isExternalPdf = MutableStateFlow(false)
-    val isExternalPdf: StateFlow<Boolean> = _isExternalPdf.asStateFlow()
-
-    private val _isImported = MutableStateFlow(false)
-    val isImported: StateFlow<Boolean> = _isImported.asStateFlow()
-
-    private val _importMessage = MutableStateFlow<String?>(null)
-    val importMessage: StateFlow<String?> = _importMessage.asStateFlow()
-
-    private var loadedExternalUri: Uri? = null
-
     private var rerenderJob: Job? = null
     private var currentRenderScale = 2f
     private var docUri: Uri? = null
-    private var loadedDirUri: Uri? = null
-    private var loadedDocId: String? = null
     private var loadedFileName: String = ""
-    private var scratchpadPageDates: MutableList<Calendar?>? = null
-    private var scratchpadDatesDirty: Boolean = false
-    private val isScratchpad: Boolean get() = loadedFileName == "scratchpad"
     private var isNoteDocument = false
     var firstVisiblePageIndex: Int = 0
 
@@ -284,38 +317,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch { prefsRepo.saveLastPage(uri, index) }
     }
 
-    fun loadPdf(dirUri: Uri, docId: String) {
-        loadedDirUri = dirUri
-        loadedDocId = docId
-        rerenderJob?.cancel()
-        viewModelScope.launch {
-            _uiState.value = PdfViewerUiState.Loading
-            val app = getApplication<Application>()
-            val uri = DocumentsContract.buildDocumentUriUsingTree(dirUri, docId)
-            val fileName = withContext(Dispatchers.IO) {
-                app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { cursor ->
-                        if (cursor.moveToFirst()) cursor.getString(0).removeSuffix(".pdf") else ""
-                    } ?: ""
-            }
-            loadedFileName = fileName
-            scratchpadPageDates = null
-            scratchpadDatesDirty = false
-            if (fileName == "scratchpad") {
-                scratchpadPageDates = withContext(Dispatchers.IO) {
-                    pdfRepository.readScratchpadPageDates(uri).toMutableList()
-                }
-            }
-            val lastPage = prefsRepo.getLastPage(uri) ?: 0
-            pdfRepository.recordOpen(dirUri, uri)
-            renderPages(dirUri, docId, fileName, lastPage)
-        }
-    }
-
-    fun loadPdfFromUri(uri: Uri) {
-        loadedExternalUri = uri
-        _isExternalPdf.value = true
-        _isImported.value = false
+    fun loadPdf(uri: Uri) {
         rerenderJob?.cancel()
         viewModelScope.launch {
             _uiState.value = PdfViewerUiState.Loading
@@ -328,66 +330,20 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
             }
             loadedFileName = fileName
             val lastPage = prefsRepo.getLastPage(uri) ?: 0
-            renderPagesFromUri(uri, fileName, lastPage)
+            renderPages(uri, fileName, lastPage)
         }
-    }
-
-    fun importCurrentPdf() {
-        val externalUri = loadedExternalUri ?: return
-        viewModelScope.launch {
-            val rootUriString = prefsRepo.directoryUriString.first()
-            if (rootUriString == null) {
-                _importMessage.value = "No library configured. Set a library folder in Settings."
-                return@launch
-            }
-            val rootUri = Uri.parse(rootUriString)
-            val newUri = pdfRepository.importPdf(externalUri, rootUri, emptyList())
-            if (newUri != null) {
-                val docId = DocumentsContract.getDocumentId(newUri)
-                _isImported.value = true
-                _importMessage.value = "Imported to library"
-                _isExternalPdf.value = false
-                loadPdf(rootUri, docId)
-            } else {
-                _importMessage.value = "Import failed"
-            }
-        }
-    }
-
-    fun clearImportMessage() {
-        _importMessage.value = null
     }
 
     fun insertPage(insertBeforeIndex: Int) {
-        val dirUri = loadedDirUri ?: return
-        val docId = loadedDocId ?: return
         rerenderJob?.cancel()
         flushPendingInkStrokes()
-
-        val pageCount = (_uiState.value as? PdfViewerUiState.Ready)?.pages?.size ?: 0
-        val needsDeleteFirst = isScratchpad && pageCount >= 10
 
         // Phase 1: show blank page immediately (no IO)
         val currentState = _uiState.value
         if (currentState is PdfViewerUiState.Ready) {
             val newPages = currentState.pages.toMutableList()
 
-            // Scratchpad 10-page limit: remove page 0 before inserting
-            if (needsDeleteFirst) {
-                newPages.removeAt(0)
-                _completedInkStrokes.update { map ->
-                    buildMap {
-                        map.forEach { (idx, strokes) ->
-                            if (idx > 0) put(idx - 1, strokes)
-                        }
-                    }
-                }
-            }
-
-            val effectiveInsert = if (needsDeleteFirst) (insertBeforeIndex - 1).coerceAtLeast(0)
-                                  else insertBeforeIndex
-
-            val refPage = newPages.getOrElse(effectiveInsert) { newPages.last() }
+            val refPage = newPages.getOrElse(insertBeforeIndex) { newPages.last() }
             val blankBitmap = Bitmap.createBitmap(
                 refPage.bitmap.width, refPage.bitmap.height, Bitmap.Config.ARGB_8888
             ).also { android.graphics.Canvas(it).drawColor(android.graphics.Color.WHITE) }
@@ -400,70 +356,37 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
                 highlights = emptyList(),
                 isNotePage = isNoteDocument
             )
-            newPages.add(effectiveInsert.coerceIn(0, newPages.size), blankPage)
+            newPages.add(insertBeforeIndex.coerceIn(0, newPages.size), blankPage)
             _uiState.value = currentState.copy(pages = newPages)
 
             // Shift ink stroke page indices for pages at or after insertion point
             _completedInkStrokes.update { map ->
                 map.entries.associate { (pageIndex, strokes) ->
-                    if (pageIndex >= effectiveInsert) pageIndex + 1 to strokes
+                    if (pageIndex >= insertBeforeIndex) pageIndex + 1 to strokes
                     else pageIndex to strokes
                 }
             }
 
-            // Update scratchpad page dates in-memory
-            if (isScratchpad) {
-                val dates = scratchpadPageDates
-                if (dates != null) {
-                    if (needsDeleteFirst && dates.isNotEmpty()) dates.removeAt(0)
-                    val insertIdx = effectiveInsert.coerceIn(0, dates.size)
-                    dates.add(insertIdx, null)
-                    scratchpadDatesDirty = true
-                }
-            }
-
-            _pendingScrollToPage.value = effectiveInsert
+            _pendingScrollToPage.value = insertBeforeIndex
 
             // Phase 2: save to PDF and silently reopen renderer in background
-            launchSave {
-                val uri = docUri ?: return@launchSave
+            launchSave { uri ->
                 coordinator.withWrite(uri) {
-                    if (isScratchpad) {
-                        pdfEditor.insertScratchpadPage(
-                            uri = uri,
-                            insertBeforeIndex = insertBeforeIndex,
-                            deleteFirstPage = needsDeleteFirst,
-                            updatedPageDates = scratchpadPageDates?.toList()
-                        )
-                        withContext(Dispatchers.Main) { scratchpadDatesDirty = false }
-                    } else {
-                        pdfEditor.insertPageInDoc(uri, insertBeforeIndex)
-                    }
+                    pdfEditor.insertPageInDoc(uri, insertBeforeIndex)
                 }
             }
 
         } else {
             // Fallback: not Ready (Loading/Error) — go through full reload (original behaviour)
-            launchSave {
-                val uri = docUri ?: return@launchSave
+            launchSave { uri ->
                 coordinator.withWrite(uri) {
-                    if (isScratchpad) {
-                        pdfEditor.insertScratchpadPage(
-                            uri = uri,
-                            insertBeforeIndex = insertBeforeIndex,
-                            deleteFirstPage = needsDeleteFirst,
-                            updatedPageDates = scratchpadPageDates?.toList()
-                        )
-                        withContext(Dispatchers.Main) { scratchpadDatesDirty = false }
-                    } else {
-                        pdfEditor.insertPageInDoc(uri, insertBeforeIndex)
-                    }
+                    pdfEditor.insertPageInDoc(uri, insertBeforeIndex)
                 }
                 withContext(Dispatchers.Main) {
                     _pendingScrollToPage.value = insertBeforeIndex
                     _uiState.value = PdfViewerUiState.Loading
                 }
-                renderPages(dirUri, docId, loadedFileName)
+                renderPages(uri, loadedFileName)
             }
         }
     }
@@ -488,18 +411,9 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
                     if (idx > pageIndex) idx - 1 to strokes else idx to strokes
                 }
         }
-        if (isScratchpad) {
-            val dates = scratchpadPageDates
-            if (dates != null && pageIndex in dates.indices) {
-                dates.removeAt(pageIndex)
-                scratchpadDatesDirty = true
-            }
-        }
-
         // Phase 2: Delayed disk write — cancelled if undo is triggered
-        pendingDeleteJob = coordinator.saveScope.launch {
+        pendingDeleteJob = launchSave { uri ->
             delay(1100)
-            val uri = docUri ?: return@launch
             coordinator.withWrite(uri) {
                 pdfEditor.deletePageFromDoc(uri, pageIndex)
             }
@@ -529,18 +443,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         }
-        if (isScratchpad) {
-            val dates = scratchpadPageDates
-            if (dates != null) {
-                sorted.sortedDescending().forEach { i ->
-                    if (i in dates.indices) dates.removeAt(i)
-                }
-                scratchpadDatesDirty = true
-            }
-        }
-
-        coordinator.saveScope.launch {
-            val uri = docUri ?: return@launch
+        launchSave { uri ->
             coordinator.withWrite(uri) {
                 pdfEditor.deletePagesFromDoc(uri, sorted)
             }
@@ -564,13 +467,6 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
             }.toMutableMap()
             if (inkStrokes.isNotEmpty()) shifted[pageIndex] = inkStrokes
             shifted
-        }
-        if (isScratchpad) {
-            val dates = scratchpadPageDates
-            if (dates != null) {
-                dates.add(pageIndex.coerceIn(0, dates.size), null)
-                scratchpadDatesDirty = true
-            }
         }
         _pendingScrollToPage.value = pageIndex
     }
@@ -681,8 +577,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
 
         // Phase 2: save to PDF and update annotationIndex in background
         flushPendingInkStrokes()
-        launchSave {
-            val uri = docUri ?: return@launchSave
+        launchSave { uri ->
             var newHighlights: List<PdfHighlight>? = null
             coordinator.withWrite(uri) {
                 newHighlights = pdfEditor.addHighlightAnnotation(uri, pageIndex, lineBounds, null)
@@ -707,21 +602,17 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
         strokeSaveJob = null
         val toSave = pendingInkStrokes.mapValues { it.value.toList() }
         pendingInkStrokes.clear()
-        val datesToWrite = if (isScratchpad && scratchpadDatesDirty) scratchpadPageDates?.toList()
-                           else null
-        if (toSave.isEmpty() && datesToWrite == null) return
-        launchSave {
-            val uri = docUri ?: return@launchSave
+        if (toSave.isEmpty()) return
+        launchSave { uri ->
             // Filter out strokes erased from the overlay while the save was queued
             val filtered = toSave.mapValues { (pageIndex, strokes) ->
                 val current = _completedInkStrokes.value[pageIndex].orEmpty()
                 strokes.filter { s -> current.any { it.id == s.id } }
             }.filter { it.value.isNotEmpty() }
-            if (filtered.isEmpty() && datesToWrite == null) return@launchSave
+            if (filtered.isEmpty()) return@launchSave
             coordinator.withWrite(uri) {
-                pdfEditor.writeInkStrokesToPdf(uri, filtered, datesToWrite)
+                pdfEditor.writeInkStrokesToPdf(uri, filtered)
             }
-            if (datesToWrite != null) withContext(Dispatchers.Main) { scratchpadDatesDirty = false }
         }
     }
 
@@ -761,8 +652,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
         pendingInkStrokes.clear()
         val inPdfOriginals = originalStrokes.filter { it.id in idsInPdf }
         val inPdfMoved = movedStrokes.filter { it.id in idsInPdf }
-        launchSave {
-            val uri = docUri ?: return@launchSave
+        launchSave { uri ->
             val filteredPending = remainingPending.mapValues { (pi, strokes) ->
                 val current = _completedInkStrokes.value[pi].orEmpty()
                 strokes.filter { s -> current.any { it.id == s.id } }
@@ -790,13 +680,6 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
         val stroke = InkStroke(strokeId, normalized, color, thickness, roundCap = true, timestamp = System.currentTimeMillis())
         _completedInkStrokes.update { map ->
             map + (pageIndex to (map[pageIndex].orEmpty() + stroke))
-        }
-        if (isScratchpad) {
-            val dates = scratchpadPageDates
-            if (dates != null && pageIndex in dates.indices && dates[pageIndex] == null) {
-                dates[pageIndex] = Calendar.getInstance()
-                scratchpadDatesDirty = true
-            }
         }
         pushUndo(UndoableAction.StrokeAdded(pageIndex, stroke))
         pendingInkStrokes.getOrPut(pageIndex) { mutableListOf() }.add(stroke)
@@ -845,8 +728,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
         strokeSaveJob?.cancel(); strokeSaveJob = null
         val remainingPending = pendingInkStrokes.mapValues { it.value.toList() }
         pendingInkStrokes.clear()
-        launchSave {
-            val uri = docUri ?: return@launchSave
+        launchSave { uri ->
             val filteredPending = remainingPending.mapValues { (pi, strokes) ->
                 val current = _completedInkStrokes.value[pi].orEmpty()
                 strokes.filter { s -> current.any { it.id == s.id } }
@@ -910,12 +792,11 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
     fun createNotePage(pageIndex: Int, sourceRectPR: android.graphics.RectF, quotedText: String) {
         val state = _uiState.value as? PdfViewerUiState.Ready ?: return
         val sourcePage = state.pages.getOrNull(pageIndex) ?: return
-        val uri = docUri ?: return
         val label = pdfEditor.positionLabel(
             sourceRectPR, sourcePage.nativeWidth.toFloat(), sourcePage.nativeHeight.toFloat()
         )
         flushPendingInkStrokes()
-        launchSave {
+        launchSave { uri ->
             val noteIdx = pdfEditor.createNotePage(
                 uri, pageIndex, sourceRectPR, sourcePage.bitmap, quotedText, label, pageIndex + 1
             )
@@ -975,8 +856,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
             )
             state.copy(pages = newPages)
         }
-        launchSave {
-            val uri = docUri ?: return@launchSave
+        launchSave { uri ->
             coordinator.withWrite(uri) {
                 pdfEditor.removeNoteLinkAnnotation(uri, sourcePageIndex, notePageIndex)
             }
@@ -1003,8 +883,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
             map.entries.filter { it.key != notePageIndex }
                 .associate { (idx, strokes) -> if (idx > notePageIndex) idx - 1 to strokes else idx to strokes }
         }
-        launchSave {
-            val uri = docUri ?: return@launchSave
+        launchSave { uri ->
             coordinator.withWrite(uri) {
                 pdfEditor.removeNotePageAndLink(uri, sourcePageIndex, notePageIndex)
             }
@@ -1070,8 +949,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun saveImageAnnotations(pageIndex: Int) {
-        launchSave {
-            val uri = docUri ?: return@launchSave
+        launchSave { uri ->
             coordinator.withWrite(uri) {
                 try {
                     val annotations = _imageAnnotations.value[pageIndex].orEmpty()
@@ -1088,8 +966,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
     fun deleteHighlight(highlight: PdfHighlight) {
         pushUndo(UndoableAction.HighlightDeleted(highlight.pageIndex, highlight.bounds, highlight.note))
         flushPendingInkStrokes()
-        launchSave {
-            val uri = docUri ?: return@launchSave
+        launchSave { uri ->
             coordinator.withWrite(uri, write = {
                 pdfEditor.deleteHighlightAnnotation(uri, highlight.pageIndex, highlight.annotationIndex)
             }, afterOpen = { r ->
@@ -1109,8 +986,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
             state.copy(pages = newPages)
         }
         flushPendingInkStrokes()
-        launchSave {
-            val uri = docUri ?: return@launchSave
+        launchSave { uri ->
             var newHighlights: List<PdfHighlight>? = null
             coordinator.withWrite(uri) {
                 newHighlights = pdfEditor.addHighlightAnnotation(uri, pageIndex, bounds, note)
@@ -1133,8 +1009,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
             newNote = note.ifBlank { null }
         ))
         flushPendingInkStrokes()
-        launchSave {
-            val uri = docUri ?: return@launchSave
+        launchSave { uri ->
             coordinator.withWrite(uri, write = {
                 pdfEditor.setHighlightNoteInPdf(uri, highlight.pageIndex, highlight.annotationIndex, note)
             }, afterOpen = { r ->
@@ -1167,39 +1042,23 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    private suspend fun renderPages(dirUri: Uri, docId: String, fileName: String, initialPage: Int = 0) {
-        val uri = DocumentsContract.buildDocumentUriUsingTree(dirUri, docId)
+    private suspend fun renderPages(uri: Uri, fileName: String, initialPage: Int = 0) {
         docUri = uri
         try {
             val cr = getApplication<Application>().contentResolver
-            val (newPfd, pdDoc) = PdfRepository.fileWriteLockFor(uri).withLock {
+            val (newPfd, pdDoc) = PdfFileWriter.fileWriteLockFor(uri).withLock {
                 val pfd = cr.openFileDescriptor(uri, "r") ?: throw java.io.IOException("Could not open file")
                 pfd to PDDocument.load(cr.openInputStream(uri)!!)
             }
             coordinator.open(newPfd)
             renderPagesCore(fileName, initialPage, pdDoc)
         } catch (e: Exception) {
-            val backup = pdfRepository.backupFileFor(uri)
+            val backup = pdfFileWriter.backupFileFor(uri)
             withContext(Dispatchers.Main) {
                 _uiState.value = if (backup.exists())
                     PdfViewerUiState.CorruptedWithBackup(backup, uri)
                 else
                     PdfViewerUiState.Error(e.message ?: "Failed to render PDF")
-            }
-        }
-    }
-
-    private suspend fun renderPagesFromUri(uri: Uri, fileName: String, initialPage: Int = 0) {
-        docUri = uri
-        try {
-            val cr = getApplication<Application>().contentResolver
-            val newPfd = cr.openFileDescriptor(uri, "r") ?: throw java.io.IOException("Could not open file")
-            val pdDoc = PDDocument.load(cr.openInputStream(uri)!!)
-            coordinator.open(newPfd)
-            renderPagesCore(fileName, initialPage, pdDoc)
-        } catch (e: Exception) {
-            withContext(Dispatchers.Main) {
-                _uiState.value = PdfViewerUiState.Error(e.message ?: "Failed to render PDF")
             }
         }
     }
@@ -1212,9 +1071,9 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
             val authors  = pdDoc.documentInformation?.author
                 ?.split(";")?.map { it.trim() }?.filter { it.isNotBlank() }
                 ?: emptyList()
-            val projects = PdfRepository.readProjectsFromXmp(pdDoc)
-            val people   = PdfRepository.readPeopleFromXmp(pdDoc)
-            val arxivId  = PdfRepository.readArxivFromXmp(pdDoc)
+            val projects = PdfFileWriter.readProjectsFromXmp(pdDoc)
+            val people   = PdfFileWriter.readPeopleFromXmp(pdDoc)
+            val arxivId  = PdfFileWriter.readArxivFromXmp(pdDoc)
             val createdAt = pdDoc.documentInformation?.creationDate?.timeInMillis ?: 0L
             val isNote   = pdDoc.documentInformation?.creator == "Margin"
             withContext(Dispatchers.Main) {
@@ -1371,11 +1230,9 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
             newArxivId = newArxivId
         ))
         flushPendingInkStrokes()
-        launchSave {
-            val uri = docUri ?: return@launchSave
+        launchSave { uri ->
             coordinator.withWrite(uri) {
                 pdfEditor.setMetadataInDoc(uri, newTitle, newAuthors, newProjects, newPeople, newArxivId)
-                pdfRepository.syncMetadataToDb(uri, newTitle, newAuthors, newProjects, newPeople, newArxivId)
             }
             withContext(Dispatchers.Main) {
                 _documentMeta.update { it.copy(
@@ -1390,8 +1247,6 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun restoreFromBackup(backupFile: File, uri: Uri) {
-        val dirUri = loadedDirUri ?: return
-        val docId = loadedDocId ?: return
         viewModelScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) { _uiState.value = PdfViewerUiState.Loading }
             backupFile.inputStream().use { input ->
@@ -1400,7 +1255,7 @@ class PdfViewerViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
             backupFile.delete()
-            renderPages(dirUri, docId, loadedFileName)
+            renderPages(uri, loadedFileName)
         }
     }
 

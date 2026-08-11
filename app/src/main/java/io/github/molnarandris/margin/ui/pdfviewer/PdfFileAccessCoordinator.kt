@@ -45,6 +45,8 @@ class PdfFileAccessCoordinator(private val contentResolver: ContentResolver) {
     // Acquires mutex, closes renderer, runs write block, reopens renderer, runs afterOpen with
     // the fresh renderer. Most callers leave afterOpen empty; pass it when post-write rendering
     // is needed inside the same lock scope (e.g. reloadPage after erasing ink or deleting a highlight).
+    // The renderer is reopened against [uri] even if [write] throws (e.g. PdfWritePermissionException),
+    // so a failed write never leaves the coordinator without a usable renderer.
     suspend fun withWrite(
         uri: Uri,
         afterOpen: suspend (PdfRenderer) -> Unit = {},
@@ -55,12 +57,16 @@ class PdfFileAccessCoordinator(private val contentResolver: ContentResolver) {
             pfd?.close()
             renderer = null
             pfd = null
-            write()
-            val newPfd = contentResolver.openFileDescriptor(uri, "r") ?: return@withLock
-            pfd = newPfd
-            val newRenderer = PdfRenderer(newPfd)
-            renderer = newRenderer
-            afterOpen(newRenderer)
+            try {
+                write()
+            } finally {
+                val newPfd = contentResolver.openFileDescriptor(uri, "r")
+                if (newPfd != null) {
+                    pfd = newPfd
+                    renderer = PdfRenderer(newPfd)
+                }
+            }
+            renderer?.let { afterOpen(it) }
         }
     }
 

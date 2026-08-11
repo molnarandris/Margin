@@ -1,10 +1,6 @@
 package io.github.molnarandris.margin.ui.settings
 
 import android.app.Application
-import android.content.Intent
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,15 +24,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.molnarandris.margin.data.PreferencesRepository
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -44,25 +37,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private val prefsRepo = PreferencesRepository(application)
 
-    val directoryUri: StateFlow<Uri?> = prefsRepo.directoryUriString
-        .map { it?.let { Uri.parse(it) } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
-
     val keepScreenOn: StateFlow<Boolean> = prefsRepo.keepScreenOn
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val userName: StateFlow<String> = prefsRepo.userName
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
-
-    fun onDirectorySelected(uri: Uri) {
-        getApplication<Application>().contentResolver.takePersistableUriPermission(
-            uri,
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        )
-        viewModelScope.launch {
-            prefsRepo.saveDirectoryUri(uri.toString())
-        }
-    }
 
     fun setKeepScreenOn(value: Boolean) {
         viewModelScope.launch { prefsRepo.saveKeepScreenOn(value) }
@@ -79,20 +58,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     viewModel: SettingsViewModel = viewModel()
 ) {
-    val context = LocalContext.current
-    val directoryUri by viewModel.directoryUri.collectAsState()
     val keepScreenOn by viewModel.keepScreenOn.collectAsState()
     val userName by viewModel.userName.collectAsState()
-
-    val directoryPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri != null) viewModel.onDirectorySelected(uri)
-    }
-
-    val directoryName = directoryUri?.let { uri ->
-        DocumentFile.fromTreeUri(context, uri)?.name ?: uri.lastPathSegment
-    } ?: "Not set"
 
     Scaffold(
         topBar = {
@@ -111,12 +78,6 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            ListItem(
-                headlineContent = { Text("PDF Directory") },
-                supportingContent = { Text(directoryName) },
-                modifier = Modifier.clickable { directoryPicker.launch(directoryUri) }
-            )
-            HorizontalDivider()
             ListItem(
                 headlineContent = { Text("Keep screen on") },
                 supportingContent = { Text("Prevent screen from turning off while reading") },

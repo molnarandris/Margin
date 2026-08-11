@@ -17,11 +17,10 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import io.github.molnarandris.margin.ui.home.HomeScreen
 import io.github.molnarandris.margin.ui.pdfviewer.PdfViewerScreen
 import io.github.molnarandris.margin.ui.settings.SettingsScreen
+import io.github.molnarandris.margin.ui.start.StartScreen
 import android.net.Uri
-import android.provider.DocumentsContract
 import androidx.compose.runtime.LaunchedEffect
 import io.github.molnarandris.margin.ui.theme.MarginTheme
 
@@ -78,18 +77,20 @@ fun MarginApp(
 ) {
     val navController = rememberNavController()
 
-    fun navigateToExternalPdf(uri: Uri) {
+    fun navigateToPdf(uri: Uri) {
         val encodedUri = Uri.encode(uri.toString())
-        navController.navigate("external_pdf?uri=$encodedUri") {
-            popUpTo("home") { inclusive = false }
+        navController.navigate("pdf_viewer?uri=$encodedUri") {
+            popUpTo("start") { inclusive = false }
         }
     }
 
-    LaunchedEffect(Unit) {
-        val uri = initialIntent
-            ?.takeIf { it.action == Intent.ACTION_VIEW }
-            ?.data
-        if (uri != null) navigateToExternalPdf(uri)
+    val initialUri = initialIntent
+        ?.takeIf { it.action == Intent.ACTION_VIEW }
+        ?.data
+    val startDestination = if (initialUri != null) {
+        "pdf_viewer?uri=${Uri.encode(initialUri.toString())}"
+    } else {
+        "start"
     }
 
     LaunchedEffect(pendingIntent) {
@@ -97,19 +98,15 @@ fun MarginApp(
             ?.takeIf { it.action == Intent.ACTION_VIEW }
             ?.data
         if (uri != null) {
-            navigateToExternalPdf(uri)
+            navigateToPdf(uri)
             onPendingIntentConsumed()
         }
     }
 
-    NavHost(navController = navController, startDestination = "home") {
-        composable("home") {
-            HomeScreen(
-                onOpenPdf = { dirUri, docUri ->
-                    val encodedDir = Uri.encode(dirUri.toString())
-                    val encodedDocId = Uri.encode(DocumentsContract.getDocumentId(docUri))
-                    navController.navigate("pdf_viewer?dirUri=$encodedDir&docId=$encodedDocId")
-                },
+    NavHost(navController = navController, startDestination = startDestination) {
+        composable("start") {
+            StartScreen(
+                onPdfPicked = { uri -> navigateToPdf(uri) },
                 onOpenSettings = { navController.navigate("settings") }
             )
         }
@@ -117,36 +114,11 @@ fun MarginApp(
             SettingsScreen(onBack = { navController.popBackStack() })
         }
         composable(
-            route = "pdf_viewer?dirUri={dirUri}&docId={docId}",
-            arguments = listOf(
-                navArgument("dirUri") { type = NavType.StringType },
-                navArgument("docId") { type = NavType.StringType }
-            )
-        ) { backStackEntry ->
-            val dirUri = Uri.parse(backStackEntry.arguments?.getString("dirUri") ?: return@composable)
-            val docId = backStackEntry.arguments?.getString("docId") ?: return@composable
-            PdfViewerScreen(
-                dirUri = dirUri,
-                docId = docId,
-                onBack = { navController.popBackStack() },
-                onOpenPdf = { newDirUri, newDocId ->
-                    val encodedDir = Uri.encode(newDirUri.toString())
-                    val encodedDocId = Uri.encode(newDocId)
-                    navController.navigate("pdf_viewer?dirUri=$encodedDir&docId=$encodedDocId") {
-                        popUpTo("home") { inclusive = false }
-                    }
-                }
-            )
-        }
-        composable(
-            route = "external_pdf?uri={uri}",
+            route = "pdf_viewer?uri={uri}",
             arguments = listOf(navArgument("uri") { type = NavType.StringType })
         ) { backStackEntry ->
             val uri = Uri.parse(backStackEntry.arguments?.getString("uri") ?: return@composable)
-            PdfViewerScreen(
-                externalUri = uri,
-                onBack = { navController.popBackStack() }
-            )
+            PdfViewerScreen(uri = uri)
         }
     }
 }

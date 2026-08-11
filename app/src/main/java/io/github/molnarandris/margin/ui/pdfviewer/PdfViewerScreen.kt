@@ -7,7 +7,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.RectF
 import android.net.Uri
-import android.provider.DocumentsContract
 import io.github.molnarandris.margin.ui.common.EditMetadataDialog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,8 +33,6 @@ import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.SnackbarHost
@@ -114,16 +111,11 @@ private data class JumpOrigin(val pageIndex: Int, val scrollOffset: Int, val hig
 @OptIn(ExperimentalMaterial3Api::class, FlowPreview::class)
 @Composable
 fun PdfViewerScreen(
-    dirUri: Uri? = null,
-    docId: String? = null,
-    externalUri: Uri? = null,
-    onBack: () -> Unit,
-    onOpenPdf: (dirUri: Uri, docId: String) -> Unit = { _, _ -> },
+    uri: Uri,
     viewModel: PdfViewerViewModel = viewModel()
 ) {
-    LaunchedEffect(dirUri, docId, externalUri) {
-        if (externalUri != null) viewModel.loadPdfFromUri(externalUri)
-        else if (dirUri != null && docId != null) viewModel.loadPdf(dirUri, docId)
+    LaunchedEffect(uri) {
+        viewModel.loadPdf(uri)
     }
 
     val uiState by viewModel.uiState.collectAsState()
@@ -132,10 +124,8 @@ fun PdfViewerScreen(
     val inkClipboard by viewModel.inkClipboard.collectAsState()
     val penColor by viewModel.penColor.collectAsState()
     val penThickness by viewModel.penThickness.collectAsState()
-    val knownAuthors by viewModel.knownAuthors.collectAsState()
     val canUndo by viewModel.canUndo.collectAsState()
     val canRedo by viewModel.canRedo.collectAsState()
-    val previousDocParams by viewModel.previousDocParams.collectAsState()
     val pendingScrollToPage by viewModel.pendingScrollToPage.collectAsState()
     val outline by viewModel.outline.collectAsState()
     var isOutlineVisible by remember { mutableStateOf(false) }
@@ -216,15 +206,25 @@ fun PdfViewerScreen(
     }
 
     val keepScreenOn by PreferencesRepository(context).keepScreenOn.collectAsState(initial = false)
-    val isExternalPdf by viewModel.isExternalPdf.collectAsState()
-    val isImported by viewModel.isImported.collectAsState()
-    val importMessage by viewModel.importMessage.collectAsState()
     val tocUndoMessage by viewModel.tocUndoMessage.collectAsState()
+    val saveAsRequest by viewModel.saveAsRequest.collectAsState()
+    val saveFailedMessage by viewModel.saveFailedMessage.collectAsState()
 
-    LaunchedEffect(importMessage) {
-        val msg = importMessage ?: return@LaunchedEffect
+    val createDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { pickedUri ->
+        viewModel.onSaveAsUriPicked(pickedUri)
+    }
+
+    LaunchedEffect(saveAsRequest) {
+        val request = saveAsRequest ?: return@LaunchedEffect
+        createDocumentLauncher.launch("${request.suggestedName}.pdf")
+    }
+
+    LaunchedEffect(saveFailedMessage) {
+        val msg = saveFailedMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
-        viewModel.clearImportMessage()
+        viewModel.clearSaveFailedMessage()
     }
 
     LaunchedEffect(tocUndoMessage) {
@@ -257,29 +257,20 @@ fun PdfViewerScreen(
     }
 
     if (isEditDialogVisible) {
-        val docUri = when {
-            dirUri != null && docId != null -> DocumentsContract.buildDocumentUriUsingTree(dirUri, docId)
-            externalUri != null -> externalUri
-            else -> null
-        }
-        if (docUri != null) {
-            EditMetadataDialog(
-                title = meta.title,
-                authors = meta.authors,
-                people = meta.people,
-                isNote = meta.isNote,
-                arxivId = meta.arxivId,
-                createdAt = meta.createdAt,
-                fileUri = docUri,
-                rootUri = dirUri,
-                knownAuthors = knownAuthors,
-                onSave = { newTitle, newAuthors, newPeople, newArxivId ->
-                    viewModel.setMetadata(newTitle, newAuthors, meta.projects, newPeople, newArxivId)
-                    isEditDialogVisible = false
-                },
-                onDismiss = { isEditDialogVisible = false }
-            )
-        }
+        EditMetadataDialog(
+            title = meta.title,
+            authors = meta.authors,
+            people = meta.people,
+            isNote = meta.isNote,
+            arxivId = meta.arxivId,
+            createdAt = meta.createdAt,
+            fileUri = uri,
+            onSave = { newTitle, newAuthors, newPeople, newArxivId ->
+                viewModel.setMetadata(newTitle, newAuthors, meta.projects, newPeople, newArxivId)
+                isEditDialogVisible = false
+            },
+            onDismiss = { isEditDialogVisible = false }
+        )
     }
 
     val noteTarget = noteDialogTarget
@@ -369,13 +360,6 @@ fun PdfViewerScreen(
     Scaffold(
         containerColor = Color(0xFFE0E0E0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        floatingActionButton = {
-            if (isExternalPdf && !isImported) {
-                FloatingActionButton(onClick = { viewModel.importCurrentPdf() }) {
-                    Icon(Icons.Default.Download, contentDescription = "Import to library")
-                }
-            }
-        },
         bottomBar = {
             if (topBarVisible && !showPageOverview) {
                 PdfViewerBottomBar(
@@ -398,16 +382,12 @@ fun PdfViewerScreen(
                 pdfAuthors = meta.authors,
                 pdfPeople = meta.people,
                 pdfIsNote = meta.isNote,
-                previousDocParams = previousDocParams,
                 totalPages = (uiState as? PdfViewerUiState.Ready)?.pages?.size ?: 0,
                 currentPage = currentPage,
                 canUndo = canUndo,
                 canRedo = canRedo,
                 penThickness = penThickness,
                 penColor = penColor,
-                isExternalPdf = isExternalPdf,
-                onBack = onBack,
-                onOpenPdf = onOpenPdf,
                 onSearchQueryChange = { searchQuery = it },
                 onPrevMatch = { viewModel.prevMatch() },
                 onNextMatch = { viewModel.nextMatch() },

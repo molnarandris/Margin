@@ -1,21 +1,16 @@
 package io.github.molnarandris.margin.ui.common
 
 import android.net.Uri
-import android.provider.DocumentsContract
 import android.provider.OpenableColumns
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.TextFieldValue
@@ -44,8 +38,6 @@ fun EditMetadataDialog(
     arxivId: String = "",
     createdAt: Long,
     fileUri: Uri,
-    rootUri: Uri?,
-    knownAuthors: List<String> = emptyList(),
     onSave: (title: String, authors: List<String>, people: List<String>, arxivId: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -59,8 +51,6 @@ fun EditMetadataDialog(
     }
     var arxivText by rememberSaveable(arxivId) { mutableStateOf(arxivId) }
     var fileSize by remember { mutableStateOf<Long?>(null) }
-    var authorFocused by remember { mutableStateOf(false) }
-    var peopleFocused by remember { mutableStateOf(false) }
 
     LaunchedEffect(fileUri) {
         fileSize = withContext(Dispatchers.IO) {
@@ -73,42 +63,6 @@ fun EditMetadataDialog(
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     val textColor = MaterialTheme.colorScheme.onSurface
     val cursorBrush = SolidColor(MaterialTheme.colorScheme.primary)
-
-    fun suggestionsFor(value: TextFieldValue): List<String> {
-        val text = value.text
-        val cursor = value.selection.end.coerceIn(0, text.length)
-        val prevComma = text.lastIndexOf(',', cursor - 1)
-        val nextComma = text.indexOf(',', cursor)
-        val tokenStart = if (prevComma == -1) 0 else prevComma + 1
-        val tokenEnd = if (nextComma == -1) text.length else nextComma
-        val currentToken = text.substring(tokenStart, tokenEnd).trim()
-        if (currentToken.isBlank()) return emptyList()
-        val otherSegments = (text.substring(0, tokenStart) + text.substring(tokenEnd))
-            .split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
-        return knownAuthors
-            .filter { it.contains(currentToken, ignoreCase = true) && it !in otherSegments }
-            .take(5)
-    }
-
-    fun applysuggestion(value: TextFieldValue, suggestion: String): TextFieldValue {
-        val text = value.text
-        val cursor = value.selection.end.coerceIn(0, text.length)
-        val prevComma = text.lastIndexOf(',', cursor - 1)
-        val nextComma = text.indexOf(',', cursor)
-        val tokenStart = if (prevComma == -1) 0 else prevComma + 1
-        val tokenEnd = if (nextComma == -1) text.length else nextComma
-        val rawToken = text.substring(tokenStart, tokenEnd)
-        val leadingSpace = if (rawToken.startsWith(" ")) " " else ""
-        val after = text.substring(tokenEnd)
-        val newText = text.substring(0, tokenStart) + leadingSpace + suggestion +
-            if (after.isBlank()) ", " else after
-        val newCursor = tokenStart + leadingSpace.length + suggestion.length +
-            if (after.isBlank()) 2 else 0
-        return TextFieldValue(newText, androidx.compose.ui.text.TextRange(newCursor))
-    }
-
-    val authorSuggestions = remember(authorValue, knownAuthors) { suggestionsFor(authorValue) }
-    val peopleSuggestions = remember(peopleValue, knownAuthors) { suggestionsFor(peopleValue) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -133,9 +87,7 @@ fun EditMetadataDialog(
                         onValueChange = { authorValue = it },
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = textColor),
                         cursorBrush = cursorBrush,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onFocusChanged { authorFocused = it.isFocused },
+                        modifier = Modifier.fillMaxWidth(),
                         decorationBox = { innerTextField ->
                             if (authorValue.text.isEmpty()) {
                                 Text(
@@ -147,17 +99,6 @@ fun EditMetadataDialog(
                             innerTextField()
                         }
                     )
-                    if (authorFocused && authorSuggestions.isNotEmpty()) {
-                        Spacer(Modifier.height(4.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            items(authorSuggestions) { suggestion ->
-                                SuggestionChip(
-                                    onClick = { authorValue = applysuggestion(authorValue, suggestion) },
-                                    label = { Text(suggestion) }
-                                )
-                            }
-                        }
-                    }
                     Spacer(Modifier.height(12.dp))
                 }
                 if (isNote) {
@@ -168,9 +109,7 @@ fun EditMetadataDialog(
                         onValueChange = { peopleValue = it },
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = textColor),
                         cursorBrush = cursorBrush,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onFocusChanged { peopleFocused = it.isFocused },
+                        modifier = Modifier.fillMaxWidth(),
                         decorationBox = { innerTextField ->
                             if (peopleValue.text.isEmpty()) {
                                 Text(
@@ -182,17 +121,6 @@ fun EditMetadataDialog(
                             innerTextField()
                         }
                     )
-                    if (peopleFocused && peopleSuggestions.isNotEmpty()) {
-                        Spacer(Modifier.height(4.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            items(peopleSuggestions) { suggestion ->
-                                SuggestionChip(
-                                    onClick = { peopleValue = applysuggestion(peopleValue, suggestion) },
-                                    label = { Text(suggestion) }
-                                )
-                            }
-                        }
-                    }
                     Spacer(Modifier.height(12.dp))
                 }
                 Text("arXiv ID", style = labelStyle, color = labelColor)
@@ -218,7 +146,7 @@ fun EditMetadataDialog(
                 HorizontalDivider()
                 Spacer(Modifier.height(8.dp))
                 InfoRow("Created", formatCreatedAt(createdAt))
-                InfoRow("Location", resolveRelativePath(fileUri, rootUri))
+                InfoRow("Location", resolveRelativePath(fileUri))
                 InfoRow("Size", formatFileSize(fileSize))
             }
         },
@@ -274,14 +202,5 @@ private fun formatFileSize(bytes: Long?): String {
     }
 }
 
-private fun resolveRelativePath(fileUri: Uri, rootUri: Uri?): String {
-    if (rootUri == null) return fileUri.lastPathSegment ?: fileUri.toString()
-    return try {
-        val docId = DocumentsContract.getDocumentId(fileUri)
-        val treeId = DocumentsContract.getTreeDocumentId(rootUri)
-        if (docId.startsWith("$treeId/")) docId.removePrefix("$treeId/")
-        else fileUri.lastPathSegment ?: docId
-    } catch (_: Exception) {
-        fileUri.lastPathSegment ?: fileUri.toString()
-    }
-}
+private fun resolveRelativePath(fileUri: Uri): String =
+    fileUri.lastPathSegment ?: fileUri.toString()
