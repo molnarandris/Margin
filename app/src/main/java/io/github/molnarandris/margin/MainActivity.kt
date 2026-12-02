@@ -119,6 +119,7 @@ fun MarginApp(
             StartScreen(
                 autoLaunchPicker = entry.arguments?.getBoolean("pick") == true,
                 onPdfPicked = { navController.openPdf(it) },
+                onPdfCreated = { navController.openPdf(it) },
                 onOpenSettings = { navController.navigate("settings") },
             )
         }
@@ -132,6 +133,7 @@ fun MarginApp(
             val uri = Uri.parse(entry.arguments?.getString("uri") ?: return@composable)
             PdfViewerScreen(
                 uri = uri,
+                onOpenPdf = { navController.openPdf(it) },
                 onCloseDocument = {
                     navController.navigate(startRoute(pick = true)) {
                         popUpTo(navController.graph.id) { inclusive = true }

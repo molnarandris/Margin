@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Close
@@ -70,6 +71,7 @@ fun PdfViewerTopBar(
     onEditMetadata: () -> Unit,
     onInsertPhoto: () -> Unit,
     onCloseDocument: () -> Unit,
+    onNewPdf: () -> Unit,
 ) {
     val density = LocalDensity.current
     val defaultInsets = TopAppBarDefaults.windowInsets
@@ -81,8 +83,13 @@ fun PdfViewerTopBar(
         windowInsets = reducedInsets,
         navigationIcon = {
             if (!isSearchVisible) {
-                IconButton(onClick = onCloseDocument) {
-                    Icon(Icons.Default.Close, contentDescription = "Close document")
+                Row {
+                    IconButton(onClick = onCloseDocument) {
+                        Icon(Icons.Default.Close, contentDescription = "Close document")
+                    }
+                    IconButton(onClick = onNewPdf) {
+                        Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = "New PDF")
+                    }
                 }
             }
         },

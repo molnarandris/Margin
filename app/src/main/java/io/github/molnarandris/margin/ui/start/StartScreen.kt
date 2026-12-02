@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,10 +40,12 @@ import androidx.compose.ui.unit.dp
 fun StartScreen(
     autoLaunchPicker: Boolean,
     onPdfPicked: (Uri) -> Unit,
+    onPdfCreated: (Uri) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
     var hasAutoLaunched by rememberSaveable { mutableStateOf(false) }
+    val createNewPdf = rememberNewPdfLauncher(onPdfCreated)
 
     val picker = rememberLauncherForActivityResult(
         contract = OpenPdfInPapers
@@ -96,10 +99,14 @@ fun StartScreen(
                 modifier = Modifier.size(64.dp)
             )
             Spacer(Modifier.height(16.dp))
-            Text("Open a PDF to start annotating")
+            Text("Open a PDF to start annotating, or start a new one")
             Spacer(Modifier.height(24.dp))
             Button(onClick = { picker.launch(arrayOf("application/pdf")) }) {
                 Text("Pick a PDF")
+            }
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(onClick = createNewPdf) {
+                Text("New PDF")
             }
         }
     }

@@ -1,5 +1,6 @@
 package io.github.molnarandris.margin.ui.pdfviewer
 
+import io.github.molnarandris.margin.ui.start.rememberNewPdfLauncher
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -110,10 +111,12 @@ private data class JumpOrigin(val pageIndex: Int, val highlightX: Float, val hig
 @Composable
 fun PdfViewerScreen(
     uri: Uri,
+    onOpenPdf: (Uri) -> Unit,
     onCloseDocument: () -> Unit,
     viewModel: PdfViewerViewModel = viewModel(),
 ) {
     LaunchedEffect(uri) { viewModel.loadPdf(uri) }
+    val createNewPdf = rememberNewPdfLauncher(onOpenPdf)
 
     val uiState by viewModel.uiState.collectAsState()
     val searchState by viewModel.searchState.collectAsState()
@@ -356,6 +359,7 @@ fun PdfViewerScreen(
                         takePicture.launch(photoUri)
                     },
                     onCloseDocument = { viewModel.closeDocument(); onCloseDocument() },
+                    onNewPdf = createNewPdf,
                 )
             }
         },
