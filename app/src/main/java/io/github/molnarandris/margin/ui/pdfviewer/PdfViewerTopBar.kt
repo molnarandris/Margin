@@ -52,8 +52,6 @@ fun PdfViewerTopBar(
     searchState: SearchState,
     pdfTitle: String,
     pdfAuthors: List<String>,
-    pdfPeople: List<String>,
-    pdfIsNote: Boolean,
     totalPages: Int,
     currentPage: Int,
     canUndo: Boolean,
@@ -71,6 +69,7 @@ fun PdfViewerTopBar(
     onPenColorChange: (StrokeColor) -> Unit,
     onEditMetadata: () -> Unit,
     onInsertPhoto: () -> Unit,
+    onCloseDocument: () -> Unit,
 ) {
     val density = LocalDensity.current
     val defaultInsets = TopAppBarDefaults.windowInsets
@@ -80,6 +79,13 @@ fun PdfViewerTopBar(
     TopAppBar(
         expandedHeight = 56.dp,
         windowInsets = reducedInsets,
+        navigationIcon = {
+            if (!isSearchVisible) {
+                IconButton(onClick = onCloseDocument) {
+                    Icon(Icons.Default.Close, contentDescription = "Close document")
+                }
+            }
+        },
         title = {
             if (isSearchVisible) {
                 OutlinedTextField(
@@ -105,8 +111,7 @@ fun PdfViewerTopBar(
                             overflow = TextOverflow.Ellipsis
                         )
                         val pageInfo = if (totalPages > 0) "${currentPage + 1} / $totalPages" else ""
-                        val subtitleName = if (pdfIsNote) pdfPeople.joinToString(", ").ifEmpty { null }
-                                           else pdfAuthors.joinToString(", ").ifEmpty { null }
+                        val subtitleName = pdfAuthors.joinToString(", ").ifEmpty { null }
                         val subtitle = listOfNotNull(subtitleName, pageInfo.ifEmpty { null }).joinToString("  ·  ")
                         if (subtitle.isNotEmpty()) {
                             Text(

@@ -4,77 +4,54 @@ import android.content.ContentResolver
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+/**
+ * Guards the [PdfRenderer], which reads the same file the document session writes.
+ * Rendering holds the lock briefly; writing closes the renderer, writes, and reopens it.
+ */
 class PdfFileAccessCoordinator(private val contentResolver: ContentResolver) {
 
     private val mutex = Mutex()
     private var pfd: ParcelFileDescriptor? = null
     private var renderer: PdfRenderer? = null
-    val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    val pageCount: Int get() = renderer?.pageCount ?: 0
+    suspend fun open(uri: Uri) = mutex.withLock {
+        closeLocked()
+        openLocked(uri)
+    }
 
-    // Called during initial load — no mutex needed, caller coordinates via fileWriteLockFor
-    fun open(newPfd: ParcelFileDescriptor) {
-        pfd?.close()
-        renderer?.close()
+    suspend fun close() = mutex.withLock { closeLocked() }
+
+    /**
+     * Closes the renderer, runs [write], and reopens the renderer on [reopenUri] — even if
+     * [write] throws, so a failed write never leaves the viewer without a renderer.
+     */
+    suspend fun <T> withWrite(reopenUri: Uri, write: suspend () -> T): T = mutex.withLock {
+        closeLocked()
+        try {
+            write()
+        } finally {
+            runCatching { openLocked(reopenUri) }
+        }
+    }
+
+    /** Runs [block] with the renderer, if one is open. */
+    suspend fun withRenderer(block: suspend (PdfRenderer) -> Unit) = mutex.withLock {
+        renderer?.let { block(it) }
+    }
+
+    private fun openLocked(uri: Uri) {
+        val newPfd = contentResolver.openFileDescriptor(uri, "r") ?: return
         pfd = newPfd
         renderer = PdfRenderer(newPfd)
     }
 
-    // Queues a close after any pending saves on saveScope complete, then cancels saveScope
-    fun close() {
-        saveScope.launch {
-            mutex.withLock {
-                renderer?.close()
-                pfd?.close()
-                renderer = null
-                pfd = null
-            }
-            saveScope.cancel()
-        }
-    }
-
-    // Acquires mutex, closes renderer, runs write block, reopens renderer, runs afterOpen with
-    // the fresh renderer. Most callers leave afterOpen empty; pass it when post-write rendering
-    // is needed inside the same lock scope (e.g. reloadPage after erasing ink or deleting a highlight).
-    // The renderer is reopened against [uri] even if [write] throws (e.g. PdfWritePermissionException),
-    // so a failed write never leaves the coordinator without a usable renderer.
-    suspend fun withWrite(
-        uri: Uri,
-        afterOpen: suspend (PdfRenderer) -> Unit = {},
-        write: suspend () -> Unit = {}
-    ) {
-        mutex.withLock {
-            renderer?.close()
-            pfd?.close()
-            renderer = null
-            pfd = null
-            try {
-                write()
-            } finally {
-                val newPfd = contentResolver.openFileDescriptor(uri, "r")
-                if (newPfd != null) {
-                    pfd = newPfd
-                    renderer = PdfRenderer(newPfd)
-                }
-            }
-            renderer?.let { afterOpen(it) }
-        }
-    }
-
-    // Acquires mutex without closing the renderer — for read-only operations (page rendering).
-    suspend fun withRenderer(block: suspend (PdfRenderer) -> Unit) {
-        mutex.withLock {
-            val r = renderer ?: return@withLock
-            block(r)
-        }
+    private fun closeLocked() {
+        renderer?.close()
+        pfd?.close()
+        renderer = null
+        pfd = null
     }
 }

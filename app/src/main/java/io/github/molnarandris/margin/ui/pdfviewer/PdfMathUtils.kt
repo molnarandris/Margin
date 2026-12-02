@@ -6,35 +6,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.unit.IntSize
 import kotlin.math.sqrt
 
-internal data class ScribbleResult(val isScribble: Boolean, val reversalPoints: List<Offset>)
-
-internal fun isScribble(points: List<Offset>): ScribbleResult {
-    val no = ScribbleResult(false, emptyList())
-    if (points.size < 3) return no
-    var totalLength = 0f
-    for (i in 1 until points.size) {
-        val dx = points[i].x - points[i-1].x; val dy = points[i].y - points[i-1].y
-        totalLength += sqrt(dx * dx + dy * dy)
-    }
-    if (totalLength < 20f) return no
-    // Downsample: keep only points >= 8px apart to eliminate jitter from slow drawing
-    val ds = mutableListOf(points[0])
-    for (pt in points) {
-        val last = ds.last(); val dx = pt.x - last.x; val dy = pt.y - last.y
-        if (sqrt(dx * dx + dy * dy) >= 8f) ds.add(pt)
-    }
-    if (ds.size < 3) return no
-    val reversalPts = mutableListOf<Offset>()
-    for (i in 1 until ds.size - 1) {
-        val dx1 = ds[i].x - ds[i-1].x; val dy1 = ds[i].y - ds[i-1].y
-        val dx2 = ds[i+1].x - ds[i].x;  val dy2 = ds[i+1].y - ds[i].y
-        val dot = dx1 * dx2 + dy1 * dy2
-        if (dot < 0f && dot * dot > 0.0302f * (dx1*dx1 + dy1*dy1) * (dx2*dx2 + dy2*dy2))
-            reversalPts.add(ds[i])
-    }
-    return if (reversalPts.size >= 4) ScribbleResult(true, reversalPts) else no
-}
-
 internal fun rdpSimplify(points: List<Offset>, epsilon: Float): List<Offset> {
     if (points.size < 3) return points
     val first = points.first(); val last = points.last()
@@ -83,89 +54,22 @@ internal fun catmullRomPath(pts: List<Offset>): Path {
     return path
 }
 
-internal fun segmentsIntersect(a1: Offset, a2: Offset, b1: Offset, b2: Offset): Boolean {
-    fun cross(o: Offset, a: Offset, b: Offset) =
-        (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
-    val d1 = cross(b1, b2, a1); val d2 = cross(b1, b2, a2)
-    val d3 = cross(a1, a2, b1); val d4 = cross(a1, a2, b2)
-    return (d1 > 0 && d2 < 0 || d1 < 0 && d2 > 0) &&
-           (d3 > 0 && d4 < 0 || d3 < 0 && d4 > 0)
-}
-
-internal fun strokeIntersectsScribble(
-    strokePts: List<Offset>, scribbleNorm: List<Offset>, minCrossings: Int = 3
-): Boolean {
-    var count = 0
-    for (i in 0 until strokePts.size - 1)
-        for (j in 0 until scribbleNorm.size - 1)
-            if (segmentsIntersect(strokePts[i], strokePts[i+1], scribbleNorm[j], scribbleNorm[j+1]) &&
-                    ++count >= minCrossings) return true
-    return false
-}
-
-internal fun pointToSegmentDist(p: Offset, a: Offset, b: Offset): Float {
-    val dx = b.x - a.x; val dy = b.y - a.y
-    if (dx == 0f && dy == 0f) {
-        val ex = p.x - a.x; val ey = p.y - a.y
-        return sqrt(ex * ex + ey * ey)
-    }
-    val t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy)
-    val cx = a.x + t.coerceIn(0f, 1f) * dx
-    val cy = a.y + t.coerceIn(0f, 1f) * dy
-    val ex = p.x - cx; val ey = p.y - cy
-    return sqrt(ex * ex + ey * ey)
-}
-
-internal fun strokeNearScribble(
-    strokeNorm: List<Offset>, scribblePx: List<Offset>, pageSize: IntSize,
-    thresholdPx: Float, minFraction: Float = 0.3f
-): Boolean {
-    val strokePx = strokeNorm.map { Offset(it.x * pageSize.width, it.y * pageSize.height) }
-    // Direction 1: fraction of target-stroke points near any scribble segment
-    if (strokePx.size >= 2) {
-        var match = 0
-        for (pt in strokePx)
-            for (j in 0 until scribblePx.size - 1)
-                if (pointToSegmentDist(pt, scribblePx[j], scribblePx[j + 1]) <= thresholdPx) {
-                    match++; break
-                }
-        if (match.toFloat() / strokePx.size >= minFraction) return true
-    }
-    // Direction 2: fraction of scribble points near any target-stroke segment
-    if (scribblePx.size >= 2) {
-        var rev = 0
-        for (pt in scribblePx)
-            for (j in 0 until strokePx.size - 1)
-                if (pointToSegmentDist(pt, strokePx[j], strokePx[j + 1]) <= thresholdPx) {
-                    rev++; break
-                }
-        if (rev.toFloat() / scribblePx.size >= minFraction) return true
-    }
-    return false
-}
-
+/** Convex hull (Andrew's monotone chain), counter-clockwise in a y-down space. */
 internal fun convexHull(pts: List<Offset>): List<Offset> {
-    val points = pts.distinct()
+    val points = pts.distinct().sortedWith(compareBy({ it.x }, { it.y }))
     if (points.size < 3) return points
-    var current = points.minByOrNull { it.x }!!
-    val hull = mutableListOf<Offset>()
-    do {
-        hull.add(current)
-        var next = points[0]
-        for (c in points) {
-            if (next == current) { next = c; continue }
-            val cross = (next.x - current.x) * (c.y - current.y) -
-                        (next.y - current.y) * (c.x - current.x)
-            if (cross < 0f) next = c
-            else if (cross == 0f) {
-                val d1 = (next.x - current.x).let { it * it } + (next.y - current.y).let { it * it }
-                val d2 = (c.x - current.x).let { it * it } + (c.y - current.y).let { it * it }
-                if (d2 > d1) next = c
-            }
-        }
-        current = next
-    } while (current != hull[0] && hull.size <= points.size)
-    return hull
+    fun cross(o: Offset, a: Offset, b: Offset) = (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+    val lower = mutableListOf<Offset>()
+    for (p in points) {
+        while (lower.size >= 2 && cross(lower[lower.size - 2], lower.last(), p) <= 0f) lower.removeAt(lower.lastIndex)
+        lower.add(p)
+    }
+    val upper = mutableListOf<Offset>()
+    for (p in points.asReversed()) {
+        while (upper.size >= 2 && cross(upper[upper.size - 2], upper.last(), p) <= 0f) upper.removeAt(upper.lastIndex)
+        upper.add(p)
+    }
+    return lower.dropLast(1) + upper.dropLast(1)
 }
 
 internal fun isApproxRectangle(points: List<Offset>): Boolean {
