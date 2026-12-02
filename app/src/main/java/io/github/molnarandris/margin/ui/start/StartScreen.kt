@@ -1,7 +1,9 @@
 package io.github.molnarandris.margin.ui.start
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +24,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -30,13 +37,15 @@ import androidx.compose.ui.unit.dp
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StartScreen(
+    autoLaunchPicker: Boolean,
     onPdfPicked: (Uri) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
+    var hasAutoLaunched by rememberSaveable { mutableStateOf(false) }
 
     val picker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+        contract = OpenPdfInPapers
     ) { uri ->
         if (uri != null) {
             try {
@@ -45,10 +54,19 @@ fun StartScreen(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
             } catch (_: SecurityException) {
-                // Not all providers support persisting the grant — fine, we only need it
-                // for this session; the app never auto-reopens a file across restarts.
+                // Not all providers support persisting the grant. The file still opens, but
+                // Margin can't reopen it automatically on the next launch.
             }
             onPdfPicked(uri)
+        }
+    }
+
+    // Opened on launch / after closing a document. Only once per visit: cancelling the
+    // picker leaves this screen with its button instead of reopening the picker.
+    LaunchedEffect(autoLaunchPicker) {
+        if (autoLaunchPicker && !hasAutoLaunched) {
+            hasAutoLaunched = true
+            picker.launch(arrayOf("application/pdf"))
         }
     }
 
@@ -85,4 +103,14 @@ fun StartScreen(
             }
         }
     }
+}
+
+/** Document picker that starts in Documents/Papers on primary storage. */
+private object OpenPdfInPapers : ActivityResultContracts.OpenDocument() {
+    private val initialUri: Uri = DocumentsContract.buildDocumentUri(
+        "com.android.externalstorage.documents", "primary:Documents/Papers"
+    )
+
+    override fun createIntent(context: Context, input: Array<String>): Intent =
+        super.createIntent(context, input).putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialUri)
 }

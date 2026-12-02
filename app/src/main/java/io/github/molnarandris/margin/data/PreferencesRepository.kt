@@ -21,6 +21,7 @@ class PreferencesRepository(private val context: Context) {
     private val penThicknessKey = stringPreferencesKey("pen_thickness")
     private val keepScreenOnKey = booleanPreferencesKey("keep_screen_on")
     private val userNameKey = stringPreferencesKey("user_name")
+    private val lastOpenedUriKey = stringPreferencesKey("last_opened_uri")
     private fun lastPageKey(uri: Uri) = intPreferencesKey("last_page_${uri.toString().hashCode()}")
 
     suspend fun savePenColor(name: String) {
@@ -46,6 +47,17 @@ class PreferencesRepository(private val context: Context) {
     suspend fun saveKeepScreenOn(value: Boolean) {
         context.dataStore.edit { it[keepScreenOnKey] = value }
     }
+
+    suspend fun getLastOpenedUri(): Uri? =
+        context.dataStore.data.map { it[lastOpenedUriKey] }.first()?.let(Uri::parse)
+
+    suspend fun saveLastOpenedUri(uri: Uri?) {
+        context.dataStore.edit {
+            if (uri == null) it.remove(lastOpenedUriKey) else it[lastOpenedUriKey] = uri.toString()
+        }
+    }
+
+    suspend fun getUserName(): String = context.dataStore.data.map { it[userNameKey] ?: "" }.first()
 
     val userName: Flow<String> = context.dataStore.data.map { it[userNameKey] ?: "" }
 
