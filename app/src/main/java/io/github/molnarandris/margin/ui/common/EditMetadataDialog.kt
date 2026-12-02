@@ -33,12 +33,9 @@ import java.util.Calendar
 fun EditMetadataDialog(
     title: String,
     authors: List<String>,
-    people: List<String>,
-    isNote: Boolean,
-    arxivId: String = "",
     createdAt: Long,
     fileUri: Uri,
-    onSave: (title: String, authors: List<String>, people: List<String>, arxivId: String) -> Unit,
+    onSave: (title: String, authors: List<String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -46,10 +43,6 @@ fun EditMetadataDialog(
     var authorValue by rememberSaveable(authors, stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(authors.joinToString(", ")))
     }
-    var peopleValue by rememberSaveable(people, stateSaver = TextFieldValue.Saver) {
-        mutableStateOf(TextFieldValue(people.joinToString(", ")))
-    }
-    var arxivText by rememberSaveable(arxivId) { mutableStateOf(arxivId) }
     var fileSize by remember { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(fileUri) {
@@ -79,62 +72,18 @@ fun EditMetadataDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(12.dp))
-                if (!isNote) {
-                    Text("Authors", style = labelStyle, color = labelColor)
-                    Spacer(Modifier.height(2.dp))
-                    BasicTextField(
-                        value = authorValue,
-                        onValueChange = { authorValue = it },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = textColor),
-                        cursorBrush = cursorBrush,
-                        modifier = Modifier.fillMaxWidth(),
-                        decorationBox = { innerTextField ->
-                            if (authorValue.text.isEmpty()) {
-                                Text(
-                                    "Separate with commas",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = labelColor
-                                )
-                            }
-                            innerTextField()
-                        }
-                    )
-                    Spacer(Modifier.height(12.dp))
-                }
-                if (isNote) {
-                    Text("People", style = labelStyle, color = labelColor)
-                    Spacer(Modifier.height(2.dp))
-                    BasicTextField(
-                        value = peopleValue,
-                        onValueChange = { peopleValue = it },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = textColor),
-                        cursorBrush = cursorBrush,
-                        modifier = Modifier.fillMaxWidth(),
-                        decorationBox = { innerTextField ->
-                            if (peopleValue.text.isEmpty()) {
-                                Text(
-                                    "Separate with commas",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = labelColor
-                                )
-                            }
-                            innerTextField()
-                        }
-                    )
-                    Spacer(Modifier.height(12.dp))
-                }
-                Text("arXiv ID", style = labelStyle, color = labelColor)
+                Text("Authors", style = labelStyle, color = labelColor)
                 Spacer(Modifier.height(2.dp))
                 BasicTextField(
-                    value = arxivText,
-                    onValueChange = { arxivText = it },
+                    value = authorValue,
+                    onValueChange = { authorValue = it },
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = textColor),
                     cursorBrush = cursorBrush,
                     modifier = Modifier.fillMaxWidth(),
                     decorationBox = { innerTextField ->
-                        if (arxivText.isEmpty()) {
+                        if (authorValue.text.isEmpty()) {
                             Text(
-                                "e.g. 2301.12345",
+                                "Separate with commas",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = labelColor
                             )
@@ -153,8 +102,7 @@ fun EditMetadataDialog(
         confirmButton = {
             TextButton(onClick = {
                 val parsedAuthors = authorValue.text.split(",").map { it.trim() }.filter { it.isNotBlank() }
-                val parsedPeople = peopleValue.text.split(",").map { it.trim() }.filter { it.isNotBlank() }
-                onSave(titleText.trim(), parsedAuthors, parsedPeople, arxivText.trim())
+                onSave(titleText.trim(), parsedAuthors)
             }) { Text("Save") }
         },
         dismissButton = {

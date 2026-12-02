@@ -101,7 +101,7 @@ fun SettingsScreen(
                             viewModel.setUserName(draft)
                         },
                         singleLine = true,
-                        placeholder = { Text("Used as author on new notes") }
+                        placeholder = { Text("Shown as the author of your annotations") }
                     )
                 }
             )
